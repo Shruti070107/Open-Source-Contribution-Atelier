@@ -1,10 +1,17 @@
-from rest_framework import viewsets
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
 
-from .models import Organization, OrganizationAuditLog, OrganizationMembership
+from .models import Document, Organization, OrganizationAuditLog, OrganizationMembership
 from .permissions import IsMembershipOrgAdminOrOwner, IsOrganizationAdminOrOwner
-from .serializers import OrganizationMembershipSerializer, OrganizationSerializer
+from .serializers import (
+    DocumentMoveSerializer,
+    DocumentSerializer,
+    OrganizationMembershipSerializer,
+    OrganizationSerializer,
+)
 
 
 class OrganizationViewSet(viewsets.ModelViewSet):
@@ -134,3 +141,51 @@ class OrganizationMembershipViewSet(viewsets.ModelViewSet):
             changes={"user": instance.user_id, "role": instance.role},
         )
         instance.delete()
+
+
+class DocumentViewSet(viewsets.ModelViewSet):
+    serializer_class = DocumentSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Document.objects.filter(
+            organization_id=self.kwargs["organization_pk"], parent=None
+        ).prefetch_related("children")
+
+    def perform_create(self, serializer):
+        serializer.save(
+            organization_id=self.kwargs["organization_pk"],
+            created_by=self.request.user,
+        )
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        new_parent = serializer.validated_data.get("parent")
+
+        if new_parent and instance.check_circular_reference(new_parent.pk):
+            raise PermissionDenied(
+                "Moving this document here would create a circular reference."
+            )
+
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        instance.delete()
+
+    @action(detail=True, methods=["patch"])
+    def move(self, request, organization_pk=None, pk=None):
+        document = self.get_object()
+        serializer = DocumentMoveSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        new_parent_id = serializer.validated_data["parent_id"]
+
+        if document.check_circular_reference(new_parent_id):
+            return Response(
+                {"error": "Circular reference detected."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        document.parent_id = new_parent_id
+        document.save(update_fields=["parent_id"])
+        return Response(DocumentSerializer(document, context={"request": request}).data)

@@ -1,5 +1,7 @@
+import os
 from django.conf import settings
 from django.db import models
+from mptt.models import MPTTModel, TreeForeignKey
 
 
 class Organization(models.Model):
@@ -95,3 +97,61 @@ class OrganizationAuditLog(models.Model):
 
     def __str__(self):
         return f"{self.action} on {self.organization_name} by {self.actor}"
+
+
+def document_upload_path(instance, filename):
+    return os.path.join("org_docs", str(instance.organization_id), filename)
+
+
+class Document(MPTTModel):
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name="documents"
+    )
+    parent = TreeForeignKey(
+        "self", on_delete=models.CASCADE, null=True, blank=True, related_name="children"
+    )
+    is_folder = models.BooleanField(default=False)
+    name = models.CharField(max_length=255)
+    file = models.FileField(upload_to=document_upload_path, null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="created_documents",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class MPTTMeta:
+        order_insertion_by = ["name"]
+
+    class Meta:
+        ordering = ["is_folder", "name"]
+
+    def __str__(self):
+        prefix = "[FOLDER] " if self.is_folder else "[FILE] "
+        return f"{prefix}{self.name}"
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        if self.parent and self.parent.pk == self.pk:
+            raise ValidationError("A document cannot be its own parent.")
+
+    def check_circular_reference(self, new_parent_id):
+        if new_parent_id is None:
+            return
+        if self.pk and self.pk == new_parent_id:
+            return True
+        current = new_parent_id
+        visited = {self.pk} if self.pk else set()
+        while current is not None:
+            if current in visited:
+                return True
+            visited.add(current)
+            try:
+                parent_val = Document.objects.get(pk=current).parent_id
+                current = parent_val
+            except Document.DoesNotExist:
+                break
+        return False

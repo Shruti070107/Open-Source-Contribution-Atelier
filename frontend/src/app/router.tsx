@@ -347,6 +347,12 @@ const ConnectedAppsPage = lazy(() =>
     default: module.ConnectedApps,
   })),
 );
+
+const OrganizationDocumentsPage = lazy(() =>
+  import("../pages/OrganizationDocumentsPage").then((module) => ({
+    default: module.OrganizationDocumentsPage,
+  })),
+);
 function RouteLoadingFallback() {
   return (
     <div
@@ -899,6 +905,15 @@ export function AppRouter() {
             element={
               <ProtectedRoute>
                 <ConnectedAppsPage />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/organizations/:orgId/documents"
+            element={
+              <ProtectedRoute>
+                <OrganizationDocumentsPage />
               </ProtectedRoute>
             }
           />
