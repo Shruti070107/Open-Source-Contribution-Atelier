@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 class WebhookChannel(NotificationChannel):
     channel_id = "webhook"
 
-    def deliver(self, delivery, recipient, payload: dict) -> bool:
+    def deliver(self, delivery, recipient, payload: dict, attempt_number: int = 1) -> bool:
         pref = getattr(recipient, "notificationpreference", None)
         webhook_url = getattr(pref, "webhook_url", None) if pref else None
         webhook_secret = getattr(pref, "webhook_secret", None) if pref else None
@@ -44,6 +44,7 @@ class WebhookChannel(NotificationChannel):
         headers = {
             "Content-Type": "application/json",
             "X-Signature-256": f"sha256={signature}",
+            "X-Atelier-Delivery-Attempt": str(attempt_number),
             "User-Agent": "OSCA-Notification-Webhook/1.0",
         }
 

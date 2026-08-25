@@ -112,6 +112,32 @@ class TestNotificationChannels:
             ).hexdigest()
             assert headers["X-Signature-256"] == f"sha256={expected_sig}"
 
+    def test_webhook_channel_includes_delivery_attempt_header(self, user):
+        pref, _ = NotificationPreference.objects.get_or_create(user=user)
+        pref.webhook_url = "https://webhook.site/test-endpoint"
+        pref.webhook_secret = "secret123"
+        pref.channel_preferences = {"badge": {"webhook": True, "in_app": False}}
+        pref.save()
+
+        with patch("requests.post") as mock_post:
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_post.return_value = mock_resp
+
+            deliveries = dispatch_notification(
+                recipient=user,
+                notif_type="badge",
+                title="Webhook Alert",
+                message="Test payload",
+            )
+            webhook_d = next(d for d in deliveries if d.channel == "webhook")
+            assert webhook_d.status == "sent"
+
+            _, kwargs = mock_post.call_args
+            headers = kwargs["headers"]
+            assert "X-Atelier-Delivery-Attempt" in headers
+            assert headers["X-Atelier-Delivery-Attempt"] == "1"
+
     def test_sms_channel(self, user):
         pref, _ = NotificationPreference.objects.get_or_create(user=user)
         pref.phone_number = "+15005550006"
@@ -230,3 +256,77 @@ class TestNotificationChannels:
         assert "total_deliveries" in res.data
         assert "success_rate_percentage" in res.data
         assert "channel_breakdown" in res.data
+
+
+@pytest.mark.django_db
+class TestDeliverWebhookEvent:
+
+    def test_deliver_webhook_event_success(self):
+        from apps.notifications.webhooks import deliver_webhook_event
+
+        payload = {
+            "event": "notification.created",
+            "title": "Test",
+            "message": "Hello",
+        }
+
+        with patch("apps.notifications.webhooks.requests.post") as mock_post:
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_post.return_value = mock_resp
+
+            result = deliver_webhook_event(
+                "https://webhook.site/test", payload, attempt_number=1
+            )
+
+            assert result is True
+            _, kwargs = mock_post.call_args
+            headers = kwargs["headers"]
+            assert headers["X-Atelier-Delivery-Attempt"] == "1"
+            assert "X-Signature-256" in headers
+
+    def test_deliver_webhook_event_increments_attempt_on_retry(self):
+        from celery.exceptions import Retry
+        from apps.notifications.webhooks import deliver_webhook_event
+
+        payload = {"event": "test"}
+
+        with patch("apps.notifications.webhooks.requests.post") as mock_post:
+            mock_resp = MagicMock()
+            mock_resp.status_code = 500
+            mock_resp.text = "Server Error"
+            mock_post.return_value = mock_resp
+
+            task = deliver_webhook_event
+            task.max_retries = 3
+
+            with patch.object(task, "retry", side_effect=Retry("retry")):
+                with pytest.raises(Retry):
+                    task(
+                        "https://webhook.site/test",
+                        payload,
+                        attempt_number=2,
+                    )
+
+                _, kwargs = mock_post.call_args
+                headers = kwargs["headers"]
+                assert headers["X-Atelier-Delivery-Attempt"] == "2"
+
+    def test_deliver_webhook_event_exhausted_retries(self):
+        import requests as real_requests
+        from apps.notifications.webhooks import deliver_webhook_event
+
+        payload = {"event": "test"}
+
+        with patch("apps.notifications.webhooks.requests.post") as mock_post:
+            mock_post.side_effect = real_requests.ConnectionError("Connection refused")
+
+            task = deliver_webhook_event
+            task.max_retries = 2
+
+            with pytest.raises(real_requests.ConnectionError):
+                task(
+                    "https://webhook.site/test",
+                    payload,
+                    attempt_number=2,
+                )
